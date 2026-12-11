@@ -10,11 +10,17 @@
     - Menu:   go back
 
   Files (created automatically)
-    /workout/workout.csv     -> every set: date,time,exercise,set,weight_kg,reps
-    /workout/exercises.txt   -> exercise list (one per line, editable on a PC)
+    /workout/workout.csv     -> every entry:
+                                date,time,routine,exercise,set,weight_kg,reps,minutes,km
+    /workout/exercises.txt   -> routines and exercises (editable on a PC)
 
-  Note: Rockbox Lua only has integer numbers, so weight is stored
-  internally in tenths of a kg (425 = 42.5 kg).
+  exercises.txt format
+    [Routine name]
+    Exercise name        | 4x8-12    | 90      <- name | goal | rest (s)
+    Cardio: Incline walk | 25-30 min           <- "Cardio:" = time/distance
+
+  Note: Rockbox Lua only has integer numbers, so weight and distance are
+  stored internally in tenths (425 = 42.5 kg, 52 = 5.2 km).
 ]]
 
 require("actions")
@@ -23,17 +29,28 @@ require("actions")
 local DIR          = "/workout"
 local CSV          = DIR .. "/workout.csv"
 local EX_FILE      = DIR .. "/exercises.txt"
-local HEADER       = "date,time,exercise,set,weight_kg,reps"
+local HEADER       = "date,time,routine,exercise,set,weight_kg,reps,minutes,km"
 local WEIGHT_STEP  = 10    -- tenths of a kg per click: 10 = 1 kg, 5 = 0.5 kg, 25 = 2.5 kg
 local START_WEIGHT = 200   -- starting weight for a new exercise (20.0 kg)
 local DEFAULT_REPS = 10
+local DEFAULT_REST = 90    -- seconds, when the file doesn't say
+local DEFAULT_MIN  = 30    -- starting minutes for a new cardio
+local REST_BEEP    = true  -- beep when the rest time is over
 
-local DEFAULT_EXERCISES = {
-  "Bench press", "Incline bench press", "Chest fly", "Overhead press",
-  "Lateral raise", "Lat pulldown", "Bent-over row", "Seated cable row",
-  "Barbell curl", "Hammer curl", "Triceps pushdown", "Skull crusher",
-  "Squat", "Leg press", "Leg extension", "Leg curl",
-  "Romanian deadlift", "Calf raise", "Crunch",
+local DEFAULT_FILE = {
+  "[Upper A]",
+  "Bench press       | 4x8-10  | 90",
+  "Lat pulldown      | 4x8-12  | 90",
+  "Overhead press    | 3x10-12 | 90",
+  "Cardio: Incline walk | 25-30 min",
+  "",
+  "[Lower A]",
+  "Squat             | 4x8-10  | 120",
+  "Leg curl          | 4x10-12 | 90",
+  "Calf raise        | 4x12-15 | 60",
+  "",
+  "[Run]",
+  "Cardio: Easy run  | 35-45 min",
 }
 
 local A   = rb.actions
@@ -43,21 +60,24 @@ local CTX = rb.contexts.CONTEXT_STD
 local function trim(s) return (string.match(s or "", "^%s*(.-)%s*$")) end
 local function sanitize(s) return (string.gsub(s or "", ",", ";")) end
 local function pad2(n) if n < 10 then return "0" .. n end return tostring(n) end
+local function mmss(s) return math.floor(s / 60) .. ":" .. pad2(s % 60) end
 
-local function fmt_kg(w)
-  local i = math.floor(w / 10)
-  return tostring(i) .. "." .. tostring(w - i * 10)
+-- integer tenths -> "42.5"
+local function fmt10(v)
+  local i = math.floor(v / 10)
+  return tostring(i) .. "." .. tostring(v - i * 10)
 end
 
-local function parse_kg(s)
+-- "42.5" / "42,5" / "42" -> 425 ; "" -> nil
+local function parse10(s)
   local i, d = string.match(s or "", "^%s*(%d+)[%.,]?(%d?)")
   if not i then return nil end
   return tonumber(i) * 10 + (tonumber(d) or 0)
 end
 
-local function split(line)
+local function split_on(line, sep)
   local t = {}
-  for f in string.gmatch(line .. ",", "([^,]*),") do t[#t + 1] = f end
+  for f in string.gmatch(line .. sep, "([^" .. sep .. "]*)" .. sep) do t[#t + 1] = f end
   return t
 end
 
@@ -72,6 +92,10 @@ end
 
 local function splash(msg, secs)
   rb.splash(math.floor(rb.HZ * (secs or 1)), msg)
+end
+
+local function beep()
+  if REST_BEEP then pcall(rb.beep_play, 1000, 200, 1500) end
 end
 
 ---------------------------------------------------------------- files
@@ -100,12 +124,20 @@ local function write_lines(path, lines)
 end
 
 ---------------------------------------------------------------- data
-local records   = {}   -- {date, time, ex, set, w, reps}
-local exercises = {}
+-- record: {date, time, routine, ex, set, cardio, w, reps, min, km}
+local records  = {}
+local routines = {}   -- { {name=, items={ {name, goal, rest, sets, cardio} } } }
 
 local function rec_to_line(r)
-  return table.concat({ r.date, r.time, r.ex, tostring(r.set),
-                        fmt_kg(r.w), tostring(r.reps) }, ",")
+  local w, reps, min, km = "", "", "", ""
+  if r.cardio then
+    min = tostring(r.min)
+    if r.km and r.km > 0 then km = fmt10(r.km) end
+  else
+    w, reps = fmt10(r.w), tostring(r.reps)
+  end
+  return table.concat({ r.date, r.time, r.routine, r.ex, tostring(r.set),
+                        w, reps, min, km }, ",")
 end
 
 local function load_records()
@@ -114,12 +146,18 @@ local function load_records()
   if not lines then return end
   for _, l in ipairs(lines) do
     if not string.find(l, "^date,") then
-      local f = split(l)
-      if #f >= 6 then
-        local w, reps = parse_kg(f[5]), tonumber(f[6])
-        if w and reps then
-          records[#records + 1] = { date = f[1], time = f[2], ex = f[3],
-                                    set = tonumber(f[4]) or 0, w = w, reps = reps }
+      local f = split_on(l, ",")
+      if #f >= 9 then
+        local r = { date = f[1], time = f[2], routine = f[3], ex = f[4],
+                    set = tonumber(f[5]) or 1 }
+        if f[8] ~= "" then
+          r.cardio = true
+          r.min = tonumber(f[8])
+          r.km = parse10(f[9]) or 0
+          if r.min then records[#records + 1] = r end
+        else
+          r.w, r.reps = parse10(f[6]), tonumber(f[7])
+          if r.w and r.reps then records[#records + 1] = r end
         end
       end
     end
@@ -145,32 +183,72 @@ local function append_record(r)
   return true
 end
 
-local function load_exercises()
-  exercises = {}
-  local lines = read_lines(EX_FILE)
-  if lines then
-    for _, l in ipairs(lines) do
-      l = sanitize(trim(l))
-      if l ~= "" then exercises[#exercises + 1] = l end
+local function parse_routines(lines)
+  routines = {}
+  local cur = nil
+  for _, raw in ipairs(lines) do
+    local l = trim(raw)
+    if l ~= "" and string.sub(l, 1, 1) ~= "#" then
+      local hdr = string.match(l, "^%[(.-)%]$")
+      if hdr then
+        cur = { name = sanitize(trim(hdr)), items = {} }
+        routines[#routines + 1] = cur
+      else
+        if not cur then
+          cur = { name = "All exercises", items = {} }
+          routines[#routines + 1] = cur
+        end
+        local p = split_on(l, "|")
+        local name = trim(p[1])
+        local cardio = false
+        local stripped = string.match(name, "^[Cc][Aa][Rr][Dd][Ii][Oo]:%s*(.+)$")
+        if stripped then cardio, name = true, trim(stripped) end
+        local goal = trim(p[2] or "")
+        cur.items[#cur.items + 1] = {
+          name   = sanitize(name),
+          goal   = goal,
+          rest   = tonumber(trim(p[3] or "")) or DEFAULT_REST,
+          sets   = (not cardio) and tonumber(string.match(goal, "^(%d+)%s*[xX]")) or nil,
+          cardio = cardio,
+        }
+      end
     end
   end
-  if #exercises == 0 then
-    for _, e in ipairs(DEFAULT_EXERCISES) do exercises[#exercises + 1] = e end
+  -- drop empty routines
+  local kept = {}
+  for _, r in ipairs(routines) do if #r.items > 0 then kept[#kept + 1] = r end end
+  routines = kept
+end
+
+local function load_routines()
+  local lines = read_lines(EX_FILE)
+  if lines then parse_routines(lines) end
+  if not lines or #routines == 0 then
     ensure_dir()
-    write_lines(EX_FILE, exercises)
+    write_lines(EX_FILE, DEFAULT_FILE)
+    parse_routines(DEFAULT_FILE)
   end
 end
 
--- today's sets for an exercise + its most recent record (any day)
-local function ex_status(ex, date)
+-- entries for an exercise today + its most recent entry (any day)
+local function ex_status(name, date)
   local n, last, today = 0, nil, {}
   for _, r in ipairs(records) do
-    if r.ex == ex then
+    if r.ex == name then
       last = r
       if r.date == date then n = n + 1; today[#today + 1] = r end
     end
   end
   return n, last, today
+end
+
+local function describe(r)
+  if r.cardio then
+    local s = r.ex .. " " .. r.min .. " min"
+    if r.km and r.km > 0 then s = s .. " " .. fmt10(r.km) .. " km" end
+    return s
+  end
+  return r.ex .. " S" .. r.set .. " " .. fmt10(r.w) .. "x" .. r.reps
 end
 
 ---------------------------------------------------------------- drawing
@@ -227,39 +305,59 @@ local function choose(title, items, sel, footer)
   end
 end
 
----------------------------------------------------------------- screens
-local function log_exercise(ex)
+---------------------------------------------------------------- logging
+local function save_entry(r)
+  records[#records + 1] = r
+  if append_record(r) then return true end
+  table.remove(records)
+  splash("Error saving to " .. CSV, 2)
+  return false
+end
+
+local function log_strength(it, routine)
   local date = now_parts()
-  local n, last, today = ex_status(ex, date)
+  local n, last, today = ex_status(it.name, date)
+  local goal_reps = string.match(it.goal, "[xX]%s*(.+)$") or it.goal
   local w    = last and last.w or START_WEIGHT
-  local reps = last and last.reps or DEFAULT_REPS
+  local reps = last and last.reps
+               or tonumber(string.match(goal_reps, "^(%d+)")) or DEFAULT_REPS
   local field = 1                 -- 1 weight, 2 reps, 3 save
-  local rest_start = nil
+  local rest_start, beeped = nil, false
 
   while true do
     local function mark(i) return field == i and "> " or "   " end
+    local head = "Set " .. (n + 1) .. (it.sets and ("/" .. it.sets) or "")
+    if goal_reps ~= "" then head = head .. "   goal: " .. goal_reps end
     local lines = {
-      "Set " .. (n + 1),
-      mark(1) .. "Weight: " .. fmt_kg(w) .. " kg",
+      head,
+      mark(1) .. "Weight: " .. fmt10(w) .. " kg",
       mark(2) .. "Reps:   " .. reps,
       mark(3) .. "[ Save set ]",
       "",
     }
     if rest_start then
       local s = math.floor((rb.current_tick() - rest_start) / rb.HZ)
-      lines[#lines + 1] = "Rest: " .. math.floor(s / 60) .. ":" .. pad2(s % 60)
+      local txt = "Rest: " .. mmss(s)
+      if it.rest > 0 then
+        if s >= it.rest then
+          txt = txt .. "  - GO!"
+          if not beeped then beep(); beeped = true end
+        else
+          txt = txt .. " / " .. mmss(it.rest)
+        end
+      end
+      lines[#lines + 1] = txt
     end
-    -- latest sets of this exercise today
     local first = math.max(1, #today - 2)
     for i = first, #today do
       local r = today[i]
-      lines[#lines + 1] = "S" .. r.set .. ": " .. fmt_kg(r.w) .. " kg x " .. r.reps
+      lines[#lines + 1] = "S" .. r.set .. ": " .. fmt10(r.w) .. " kg x " .. r.reps
     end
     if #today == 0 and last then
-      lines[#lines + 1] = "Last time (" .. last.date .. "): " .. fmt_kg(last.w) .. " x " .. last.reps
+      lines[#lines + 1] = "Last (" .. last.date .. "): " .. fmt10(last.w) .. " x " .. last.reps
     end
 
-    draw_screen(ex, lines, "Wheel adjust | Select next | Menu back")
+    draw_screen(it.name, lines, "Wheel adjust | Select next | Menu back")
     local a = rb.get_action(CTX, rest_start and rb.HZ or -1)
 
     if is_next(a) then
@@ -273,18 +371,19 @@ local function log_exercise(ex)
         field = field + 1
       else
         local d, h = now_parts()
-        local r = { date = d, time = h, ex = ex, set = n + 1, w = w, reps = reps }
-        records[#records + 1] = r
-        if append_record(r) then
+        local r = { date = d, time = h, routine = routine, ex = it.name,
+                    set = n + 1, w = w, reps = reps }
+        if save_entry(r) then
           n = n + 1
           last = r
           if d == date then today[#today + 1] = r end
-          rest_start = rb.current_tick()
+          rest_start, beeped = rb.current_tick(), false
           field = 1
-          splash("Set " .. r.set .. " saved!", 0.6)
-        else
-          table.remove(records)
-          splash("Error saving to " .. CSV, 2)
+          if it.sets and n >= it.sets then
+            splash("Set " .. r.set .. " saved - exercise done!", 1)
+          else
+            splash("Set " .. r.set .. " saved!", 0.6)
+          end
         end
       end
     elseif a == A.ACTION_STD_CANCEL then
@@ -293,34 +392,125 @@ local function log_exercise(ex)
   end
 end
 
-local function pick_and_log()
+local function log_cardio(it, routine)
+  local date = now_parts()
+  local n, last = ex_status(it.name, date)
+  local min = last and last.min or tonumber(string.match(it.goal, "^(%d+)")) or DEFAULT_MIN
+  local km  = last and last.km or 0
+  local field = 1                 -- 1 minutes, 2 km, 3 save
+
+  while true do
+    local function mark(i) return field == i and "> " or "   " end
+    local lines = {}
+    if it.goal ~= "" then lines[#lines + 1] = "Goal: " .. it.goal end
+    lines[#lines + 1] = mark(1) .. "Time:     " .. min .. " min"
+    lines[#lines + 1] = mark(2) .. "Distance: " .. (km > 0 and (fmt10(km) .. " km") or "-")
+    lines[#lines + 1] = mark(3) .. "[ Save ]"
+    lines[#lines + 1] = ""
+    if n > 0 then lines[#lines + 1] = "Already logged today (" .. n .. "x)" end
+    if last then
+      lines[#lines + 1] = "Last (" .. last.date .. "): " .. last.min .. " min"
+                          .. (last.km and last.km > 0 and (", " .. fmt10(last.km) .. " km") or "")
+    end
+    lines[#lines + 1] = "Distance is optional (0.1 km/click)"
+
+    draw_screen(it.name, lines, "Wheel adjust | Select next | Menu back")
+    local a = rb.get_action(CTX, -1)
+
+    if is_next(a) then
+      if field == 1 then min = min + 1
+      elseif field == 2 then km = km + 1 end
+    elseif is_prev(a) then
+      if field == 1 then min = math.max(1, min - 1)
+      elseif field == 2 then km = math.max(0, km - 1) end
+    elseif a == A.ACTION_STD_OK then
+      if field < 3 then
+        field = field + 1
+      else
+        local d, h = now_parts()
+        local r = { date = d, time = h, routine = routine, ex = it.name,
+                    set = n + 1, cardio = true, min = min, km = km }
+        if save_entry(r) then
+          splash("Cardio saved!", 0.8)
+          return
+        end
+      end
+    elseif a == A.ACTION_STD_CANCEL then
+      if field > 1 then field = field - 1 else return end
+    end
+  end
+end
+
+---------------------------------------------------------------- screens
+local function item_done(it, date)
+  local n = ex_status(it.name, date)
+  if it.cardio then return n > 0, n end
+  return it.sets ~= nil and n >= it.sets, n
+end
+
+local function first_undone(rt, date, from)
+  for i = from or 1, #rt.items do
+    if not item_done(rt.items[i], date) then return i end
+  end
+  return from or 1
+end
+
+local function run_routine(rt)
+  local date = now_parts()
+  local sel = first_undone(rt, date)
+  while true do
+    local labels = {}
+    for _, it in ipairs(rt.items) do
+      local done, n = item_done(it, date)
+      local tag
+      if it.cardio then
+        tag = done and "ok" or (it.goal ~= "" and it.goal or "cardio")
+      else
+        tag = n .. "/" .. (it.sets or "?") .. (done and " ok" or "")
+      end
+      labels[#labels + 1] = it.name .. "  " .. tag
+    end
+    local c = choose(rt.name, labels, sel, "Select choose | Menu back")
+    if not c then return end
+    local it = rt.items[c]
+    if it.cardio then log_cardio(it, rt.name) else log_strength(it, rt.name) end
+    sel = item_done(it, date) and first_undone(rt, date, c) or c
+  end
+end
+
+local function pick_routine()
+  local names = {}
+  for _, r in ipairs(routines) do names[#names + 1] = r.name end
   local sel = 1
   while true do
-    local e = choose("Choose exercise", exercises, sel, "Select choose | Menu back")
-    if not e then return end
-    sel = e
-    log_exercise(exercises[e])
+    local c = choose("Choose workout", names, sel, "Select choose | Menu back")
+    if not c then return end
+    sel = c
+    run_routine(routines[c])
   end
 end
 
 local function show_today()
   local date = now_parts()
-  local items, vol = {}, 0
+  local items, vol, sets, mins = {}, 0, 0, 0
   for _, r in ipairs(records) do
     if r.date == date then
-      items[#items + 1] = r.ex .. "  S" .. r.set .. "  " .. fmt_kg(r.w) .. "x" .. r.reps
-      vol = vol + r.w * r.reps
+      items[#items + 1] = describe(r)
+      if r.cardio then mins = mins + r.min
+      else sets = sets + 1; vol = vol + r.w * r.reps end
     end
   end
-  if #items == 0 then splash("No sets today", 1.2) return end
-  choose(#items .. " sets | volume " .. fmt_kg(vol) .. " kg", items, #items, "Menu back")
+  if #items == 0 then splash("Nothing logged today", 1.2) return end
+  local title = sets .. " sets, " .. fmt10(vol) .. " kg"
+  if mins > 0 then title = title .. ", " .. mins .. " min" end
+  choose(title, items, #items, "Menu back")
 end
 
 local function undo_last()
   if #records == 0 then splash("Nothing to undo", 1.2) return end
   local r = records[#records]
-  local desc = r.ex .. " S" .. r.set .. " " .. fmt_kg(r.w) .. "x" .. r.reps
-  local c = choose("Delete last set?", { "No", "Yes: " .. desc }, 1, "Select confirm | Menu back")
+  local c = choose("Delete last entry?", { "No", "Yes: " .. describe(r) }, 1,
+                   "Select confirm | Menu back")
   if c == 2 then
     table.remove(records)
     if save_all() then splash("Deleted", 0.8)
@@ -331,36 +521,20 @@ local function undo_last()
   end
 end
 
-local function add_exercise()
-  local ok, name = pcall(rb.kbd_input, "")
-  if not ok then
-    splash("Keyboard unavailable. Edit " .. EX_FILE .. " on a PC", 2.5)
-    return
-  end
-  name = sanitize(trim(name))
-  if name == "" then return end
-  exercises[#exercises + 1] = name
-  ensure_dir()
-  if write_lines(EX_FILE, exercises) then splash("Added: " .. name, 1)
-  else splash("Error saving list", 2) end
-end
-
 ---------------------------------------------------------------- main
 local function main()
   ensure_dir()
-  load_exercises()
+  load_routines()
   load_records()
-  local items = { "Log a set", "Today's workout", "Undo last set",
-                  "New exercise", "Exit" }
+  local items = { "Start workout", "Today's summary", "Undo last entry", "Exit" }
   local sel = 1
   while true do
     local c = choose("Workout", items, sel, "Select choose | Menu exit")
-    if not c or c == 5 then break end
+    if not c or c == 4 then break end
     sel = c
-    if c == 1 then pick_and_log()
+    if c == 1 then pick_routine()
     elseif c == 2 then show_today()
     elseif c == 3 then undo_last()
-    elseif c == 4 then add_exercise()
     end
   end
 end

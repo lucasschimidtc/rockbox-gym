@@ -1,0 +1,23 @@
+# Format:  Name | goal | rest (seconds)
+# Prefix with "Cardio:" to log time and distance instead of weight and reps.
+# Lines starting with # are ignored.
+
+[Upper A]
+Bench press          | 4x8-10   | 90
+Lat pulldown         | 4x8-12   | 90
+Overhead press       | 3x10-12  | 90
+Lateral raise        | 4x12-15  | 60
+Triceps pushdown     | 3x10-12  | 0
+Barbell curl         | 3x10-12  | 60
+Cardio: Incline walk | 25-30 min
+
+[Lower A]
+Squat                | 4x8-10   | 120
+Leg curl             | 4x10-12  | 90
+Hip thrust           | 4x8-12   | 90
+Calf raise           | 4x12-15  | 60
+Plank (sec)          | 3x45-60  | 45
+Cardio: Easy bike    | 15-20 min
+
+[Run]
+Cardio: Easy run     | 35-45 min

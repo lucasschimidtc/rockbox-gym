@@ -1,24 +1,49 @@
-Supino inclinado
-Puxada alta
-Crucifixo maquina
-Remada baixa
-Elevacao lateral
-Triceps corda
-Rosca direta
-Cadeira extensora
-Mesa flexora
-Elevacao pelvica
-Cadeira adutora
-Panturrilha
-Prancha (seg)
-Remada articulada
-Supino reto maquina
-Pulldown
-Desenvolvimento
-Crucifixo inverso
-Triceps frances
-Rosca martelo
-Extensora unilateral
-Cadeira abdutora
-Gluteo na polia
-Abdominal supra
+# Formato:  Nome | meta | descanso (s)
+# "Cardio:" na frente = registra tempo e distancia
+
+[Superiores A (Seg)]
+Supino inclinado      | 4x8-10    | 90
+Puxada alta           | 4x8-12    | 90
+Crucifixo maquina     | 3x10-12   | 60
+Remada baixa          | 3x10-12   | 90
+Elevacao lateral      | 4x12-15   | 60
+Triceps corda         | 3x10-12   | 0
+Rosca direta          | 3x10-12   | 60
+Cardio: Caminhada inclinada | 25-30 min
+
+[Corrida 1 (Ter)]
+Cardio: Rodagem Z2    | 35-45 min
+
+[Inferiores A (Qua)]
+Cadeira extensora     | 4x10-15   | 90
+Mesa flexora          | 4x10-12   | 90
+Elevacao pelvica      | 4x8-12    | 90
+Cadeira adutora       | 3x12-15   | 60
+Panturrilha           | 4x12-15   | 60
+Prancha (seg)         | 3x45-60   | 45
+Cardio: Bicicleta leve | 15-20 min
+
+[Superiores B (Qui)]
+Remada articulada     | 4x8-10    | 90
+Supino reto maquina   | 4x8-12    | 90
+Pulldown              | 3x12-15   | 60
+Desenvolvimento       | 3x10-12   | 90
+Crucifixo inverso     | 3x12-15   | 60
+Triceps frances       | 3x10-12   | 0
+Rosca martelo         | 3x10-12   | 60
+Cardio: Caminhada inclinada | 25-30 min
+
+[Corrida 2 (Sex)]
+Cardio: Tiros 8-10x1min | 30-35 min
+
+[Inferiores B (Sab)]
+Mesa flexora          | 4x8-12    | 90
+Extensora unilateral  | 3x10-12   | 60
+Cadeira abdutora      | 4x12-15   | 60
+Gluteo na polia       | 3x12      | 60
+Panturrilha           | 4x15      | 60
+Abdominal supra       | 3x15-20   | 45
+Cardio: Bicicleta leve | 15-20 min
+
+[Corrida 3 (Dom)]
+Cardio: Longao leve   | 45-60 min
