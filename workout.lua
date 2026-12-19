@@ -13,6 +13,7 @@
     /workout/workout.csv     -> every entry:
                                 date,time,routine,exercise,set,weight_kg,reps,minutes,km
     /workout/exercises.txt   -> routines and exercises (editable on a PC)
+    /workout/water.csv       -> water intake: date,time,ml
 
   exercises.txt format
     [Routine name]
@@ -36,6 +37,10 @@ local DEFAULT_REPS = 10
 local DEFAULT_REST = 90    -- seconds, when the file doesn't say
 local DEFAULT_MIN  = 30    -- starting minutes for a new cardio
 local REST_BEEP    = true  -- beep when the rest time is over
+local WATER_CSV    = DIR .. "/water.csv"
+local WATER_GOAL   = 2500  -- daily water goal in ml
+local WATER_STEP   = 50    -- ml per click
+local WATER_CUP    = 250   -- starting amount per drink
 
 local DEFAULT_FILE = {
   "[Upper A]",
@@ -521,20 +526,121 @@ local function undo_last()
   end
 end
 
+---------------------------------------------------------------- water
+-- drink: {date, time, ml}
+local drinks = {}
+
+local function water_line(r) return r.date .. "," .. r.time .. "," .. r.ml end
+
+local function load_water()
+  drinks = {}
+  for _, l in ipairs(read_lines(WATER_CSV) or {}) do
+    local d, h, ml = string.match(l, "^([^,]*),([^,]*),(%d+)")
+    if d then drinks[#drinks + 1] = { date = d, time = h, ml = tonumber(ml) } end
+  end
+end
+
+local function save_water()
+  ensure_dir()
+  local lines = { "date,time,ml" }
+  for _, r in ipairs(drinks) do lines[#lines + 1] = water_line(r) end
+  return write_lines(WATER_CSV, lines)
+end
+
+local function add_drink(ml)
+  local d, h = now_parts()
+  local r = { date = d, time = h, ml = ml }
+  ensure_dir()
+  local existing = io.open(WATER_CSV, "r")
+  if existing then existing:close() end
+  local f = io.open(WATER_CSV, "a")
+  if not f then
+    splash("Error saving to " .. WATER_CSV, 2)
+    return false
+  end
+  if not existing then f:write("date,time,ml\n") end
+  f:write(water_line(r) .. "\n")
+  f:close()
+  drinks[#drinks + 1] = r
+  return true
+end
+
+local function undo_drink()
+  local r = drinks[#drinks]
+  if not r then splash("Nothing to undo", 1.2) return end
+  local c = choose("Delete last drink?",
+                   { "No", "Yes: " .. r.date .. " " .. r.time .. " " .. r.ml .. " ml" }, 1,
+                   "Select confirm | Menu back")
+  if c == 2 then
+    table.remove(drinks)
+    if save_water() then splash("Deleted", 0.8)
+    else
+      drinks[#drinks + 1] = r
+      splash("Error saving", 2)
+    end
+  end
+end
+
+local function log_water()
+  local ml = #drinks > 0 and drinks[#drinks].ml or WATER_CUP
+  while true do
+    local date = now_parts()
+    local total, today = 0, {}
+    for _, r in ipairs(drinks) do
+      if r.date == date then total = total + r.ml; today[#today + 1] = r end
+    end
+    local pct = math.floor(total * 100 / WATER_GOAL)
+    local bar = math.min(20, math.floor(pct / 5))
+    local lines = {
+      "Today: " .. total .. " / " .. WATER_GOAL .. " ml (" .. pct .. "%)",
+      "[" .. string.rep("#", bar) .. string.rep("-", 20 - bar) .. "]",
+      "",
+      "> Add: " .. ml .. " ml",
+      "",
+    }
+    for i = math.max(1, #today - 3), #today do
+      lines[#lines + 1] = today[i].time .. "   " .. today[i].ml .. " ml"
+    end
+
+    draw_screen("Water", lines, "Wheel amount | Select add | Hold undo")
+    local a = rb.get_action(CTX, -1)
+
+    if is_next(a) then
+      ml = ml + WATER_STEP
+    elseif is_prev(a) then
+      ml = math.max(WATER_STEP, ml - WATER_STEP)
+    elseif a == A.ACTION_STD_OK then
+      if add_drink(ml) then
+        if total < WATER_GOAL and total + ml >= WATER_GOAL then
+          splash("Daily goal reached!", 1.2)
+        else
+          splash("+" .. ml .. " ml", 0.5)
+        end
+      end
+    elseif a == A.ACTION_STD_CONTEXT then
+      undo_drink()
+    elseif a == A.ACTION_STD_CANCEL then
+      return
+    end
+  end
+end
+
 ---------------------------------------------------------------- main
 local function main()
   ensure_dir()
   load_routines()
   load_records()
-  local items = { "Start workout", "Today's summary", "Undo last entry", "Exit" }
+  load_water()
+  local items = { "Start workout", "Water", "Today's summary", "Undo last entry", "Exit" }
   local sel = 1
   while true do
     local c = choose("Workout", items, sel, "Select choose | Menu exit")
-    if not c or c == 4 then break end
+    if not c or c == 5 then break end
     sel = c
     if c == 1 then pick_routine()
-    elseif c == 2 then show_today()
-    elseif c == 3 then undo_last()
+    elseif c == 2 then log_water()
+    elseif c == 3 then show_today()
+    elseif c == 4 then undo_last()
     end
   end
 end
