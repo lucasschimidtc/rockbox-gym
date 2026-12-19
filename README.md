@@ -14,6 +14,7 @@ Built for the **iPod Video (5th / 5.5th generation)**. It only uses the standard
 - Each entry is written to disk immediately, so nothing is lost if the battery dies
 - Daily summary with total sets, volume (weight × reps) and cardio minutes
 - Undo last entry, with confirmation
+- **Water tracker**: log each drink in ml and see today's total against a daily goal
 - Everything exported as CSV, ready for Excel, pandas or R
 
 ## Installation
@@ -73,12 +74,21 @@ For timed holds such as planks, set the weight to 0 and use the reps field for s
 
 After saving a set, the cursor returns to the weight with the same values and the rest timer starts.
 
+### Water
+
+**Water** shows today's total, a progress bar toward the daily goal and your last drinks.
+
+- Wheel: change the amount (50 ml per click; starts at your last drink, or 250 ml)
+- Select: add a drink with that amount
+- Hold Select: delete the last drink, with confirmation
+
 ## Files on the iPod
 
 ```
 /workout/
 ├── workout.lua       # the plugin
 ├── workout.csv       # log of every entry (created automatically)
+├── water.csv         # water log: date,time,ml (created automatically)
 └── exercises.txt     # your routines
 ```
 
@@ -92,6 +102,14 @@ date,time,routine,exercise,set,weight_kg,reps,minutes,km
 ```
 
 Strength rows fill `weight_kg` and `reps`; cardio rows fill `minutes` and, if logged, `km`.
+
+`water.csv` has one row per drink:
+
+```csv
+date,time,ml
+2026-12-11,09:15,250
+2026-12-11,11:40,500
+```
 
 Reading it in Python:
 
@@ -118,6 +136,9 @@ At the top of `workout.lua`:
 | `DEFAULT_REST` | `90` | Rest in seconds when the line doesn't specify one |
 | `DEFAULT_MIN` | `30` | Starting minutes for a cardio with no history or goal |
 | `REST_BEEP` | `true` | Beep when the rest time is over |
+| `WATER_GOAL` | `2500` | Daily water goal in ml |
+| `WATER_STEP` | `50` | Water amount change per click, in ml |
+| `WATER_CUP` | `250` | Starting drink amount when there is no history |
 
 > Rockbox Lua only supports integers, so weight and distance are handled internally in tenths.
 
